@@ -62,6 +62,7 @@ async def test_tools_registered_read_only() -> None:
         "run_query",
         "explain_query",
         "list_procedures",
+        "call_procedure",
     ]
     for tool in tools:
         assert tool.annotations is not None

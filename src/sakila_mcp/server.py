@@ -18,7 +18,7 @@ from sakila_mcp.catalog import text as _text
 from sakila_mcp.config import PROCEDURES, Config
 from sakila_mcp.models.catalog import DatabaseList, TableDescription, TableList
 from sakila_mcp.models.common import Refusal
-from sakila_mcp.models.procedures import ProcedureList
+from sakila_mcp.models.procedures import ProcedureList, ProcedureResult
 from sakila_mcp.models.query import ExplainResult, QueryResult
 from sakila_mcp.models.server import ServerInfo
 from sakila_mcp.pool import Database, DatabaseError
@@ -96,6 +96,19 @@ Params = Annotated[
         max_length=100,
         description="Values for ? placeholders, in order. Bound by the server, never "
         "spliced into the SQL. SELECT, TABLE and VALUES only.",
+    ),
+]
+
+ProcedureName = Annotated[
+    str,
+    Field(min_length=1, max_length=64, description="Procedure name, as list_procedures gives it."),
+]
+ProcedureArgs = Annotated[
+    list[ParamValue] | None,
+    Field(
+        max_length=100,
+        description="One value per IN and INOUT parameter, in declaration order. OUT "
+        "parameters take no value. Bound by the server, never spliced into SQL.",
     ),
 ]
 
@@ -321,6 +334,62 @@ def build_server(config: Config, database: Database) -> MCPServer:  # noqa: PLR0
         if not exists:
             raise _database_not_found(database)
         return ProcedureList(database=database, procedures=found)
+
+    @server.tool(
+        annotations=READ_ONLY,
+        description="Calls one stored procedure in a read-only transaction and returns its "
+        f"result sets (at most {config.max_rows} rows each) and OUT/INOUT values. Pass one "
+        "value per IN and INOUT parameter; get the signature from list_procedures. Refused "
+        "unless the operator enabled procedures, and for procedures that write.",
+    )
+    def call_procedure(
+        database: DatabaseName, procedure: ProcedureName, args: ProcedureArgs = None
+    ) -> ProcedureResult | Refusal:
+        # Policy first, so a refusal needs no MySQL connection.
+        if not procedures_allowed:
+            return procedures.refuse(procedures.NOT_ALLOWED, database, procedure)
+        refusal = check_access([], [database], None, allowlist)
+        if refusal is not None:
+            return refusal
+        reason = procedures.not_callable_reason(database, "", procedures_allowed)
+        if reason is not None:
+            return procedures.refuse(reason, database, procedure)
+        values = args or []
+        with _mysql_errors(), database_pool.connection() as cnx:
+            cursor = cnx.cursor()
+            found = procedures.load(cursor, "call_procedure", database, True, procedure)
+            cursor.close()
+            if not found:
+                raise ToolError(
+                    f"Procedure {database}.{procedure} does not exist or this account may "
+                    f"not execute it. Call list_procedures with database={database!r}."
+                )
+            target = found[0]
+            if target.not_callable_reason is not None:
+                return procedures.refuse(target.not_callable_reason, database, target.name)
+            inputs = [p for p in target.parameters if p.mode != "OUT"]
+            if len(values) != len(inputs):
+                signature = ", ".join(f"{p.mode} {p.name} {p.data_type}" for p in target.parameters)
+                raise ToolError(
+                    f"{database}.{target.name}({signature}) takes {len(inputs)} value(s) in "
+                    f"args, one per IN and INOUT parameter in order; got {len(values)}."
+                )
+            try:
+                return procedures.call(
+                    cnx,
+                    database,
+                    target,
+                    values,
+                    max_rows=config.max_rows,
+                    max_cell_bytes=config.max_cell_bytes,
+                    timeout_ms=config.procedure_timeout_ms,
+                )
+            except procedures.ProcedureTimeout:
+                raise ToolError(
+                    f"{database}.{target.name} did not finish within "
+                    f"{config.procedure_timeout_ms} ms. It may still be running on the MySQL "
+                    "server, which this server cannot stop. Do not simply call it again."
+                ) from None
 
     @server.resource(
         CAPABILITIES_URI,

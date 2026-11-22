@@ -27,7 +27,7 @@ from sakila_mcp.safety.redact import clear_secrets, register_secret
 from sakila_mcp.server import CAPABILITIES_URI, build_server
 
 PASSWORD = "pw-Lz93-secret"
-TOOL_COUNT = 7
+TOOL_COUNT = 8
 
 CAPS = Capabilities(
     version=(8, 4, 11),
@@ -182,6 +182,51 @@ async def test_policy_refusal_needs_no_database() -> None:
     assert not result.is_error
     assert result.structured_content is not None
     assert result.structured_content["result"]["refused"] is True
+
+
+PROCEDURE_CALL = {"database": "sakila", "procedure": "film_in_stock", "args": [1, 1]}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("args", "code"),
+    [
+        (PROCEDURE_CALL, "procedures_not_allowed"),
+        # Also for a system schema: with the capability off, nothing else is reported.
+        ({"database": "sys", "procedure": "ps_trace_thread"}, "procedures_not_allowed"),
+    ],
+)
+async def test_call_procedure_is_refused_by_default_without_touching_mysql(
+    args: dict[str, Any], code: str
+) -> None:
+    config = _unreachable_config()
+    assert config.allow == []
+    async with Client(build_server(config, Database(config))) as client:
+        result = await client.call_tool("call_procedure", args)
+    assert not result.is_error
+    assert result.structured_content is not None
+    assert result.structured_content["result"]["refused"] is True
+    assert result.structured_content["result"]["code"] == code
+
+
+@pytest.mark.anyio
+async def test_call_procedure_policy_refusals_need_no_database() -> None:
+    config = _unreachable_config().model_copy(
+        update={"allow": ["procedures"], "database_allowlist": ["sakila"]}
+    )
+    async with Client(build_server(config, Database(config))) as client:
+        system = await client.call_tool(
+            "call_procedure", {"database": "sys", "procedure": "ps_trace_thread"}
+        )
+        other = await client.call_tool("call_procedure", {"database": "world", "procedure": "p"})
+        allowed = await client.call_tool("call_procedure", PROCEDURE_CALL)
+    assert system.structured_content is not None
+    assert system.structured_content["result"]["code"] == "system_schema"
+    assert other.structured_content is not None
+    assert other.structured_content["result"]["code"] == "database_not_allowed"
+    # Allowed by policy, so this one does need MySQL.
+    assert allowed.is_error
+    assert "cannot connect to MySQL" in _text(allowed.content)
 
 
 @pytest.mark.anyio

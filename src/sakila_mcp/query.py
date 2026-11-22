@@ -8,6 +8,7 @@ swallow anything appended after it.
 
 import json
 import time
+from collections.abc import Sequence
 from typing import Any
 
 from mysql.connector.connection import MySQLConnection
@@ -78,27 +79,34 @@ def run(
     if not truncated:
         cursor.close()  # fully read; with rows pending, close() would raise instead
 
-    field_types = [column[1] for column in description]
-    rows: list[list[JsonValue]] = []
-    truncated_cells = 0
-    for raw in fetched[:max_rows]:
-        row: list[JsonValue] = []
-        for value, field_type in zip(raw, field_types, strict=True):
-            cell, cut = convert_cell(value, field_type, max_cell_bytes)
-            row.append(cell)
-            truncated_cells += cut
-        rows.append(row)
+    columns, rows, truncated_cells = shape_rows(description, fetched[:max_rows], max_cell_bytes)
     return QueryResult(
-        # description entries: (name, type, ..., flags at [7], charset id at [8])
-        columns=[
-            QueryColumn(name=str(c[0]), type=type_name(c[1], c[7], c[8])) for c in description
-        ],
+        columns=columns,
         rows=rows,
         row_count=len(rows),
         truncated=truncated,
         truncated_cells=truncated_cells,
         elapsed_ms=elapsed_ms,
     )
+
+
+def shape_rows(
+    description: Sequence[Any], fetched: Sequence[Sequence[Any]], max_cell_bytes: int
+) -> tuple[list[QueryColumn], list[list[JsonValue]], int]:
+    """Convert fetched rows to JSON cells: (columns, rows, number of truncated cells)."""
+    field_types = [column[1] for column in description]
+    rows: list[list[JsonValue]] = []
+    truncated_cells = 0
+    for raw in fetched:
+        row: list[JsonValue] = []
+        for value, field_type in zip(raw, field_types, strict=True):
+            cell, cut = convert_cell(value, field_type, max_cell_bytes)
+            row.append(cell)
+            truncated_cells += cut
+        rows.append(row)
+    # description entries: (name, type, ..., flags at [7], charset id at [8])
+    columns = [QueryColumn(name=str(c[0]), type=type_name(c[1], c[7], c[8])) for c in description]
+    return columns, rows, truncated_cells
 
 
 def run_explain(cnx: MySQLConnection, sql: str, fmt: str) -> ExplainResult:
