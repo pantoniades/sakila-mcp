@@ -136,6 +136,29 @@ mysql-connector-python (26.x):
   the statement. The pool discards connections with `cnx.unread_result` set.
 - `cursor.description` entries carry flags at `[7]` (ENUM/SET) and the charset id at
   `[8]` (63 = binary); TEXT/BLOB and VARCHAR/VARBINARY share wire types.
+- `cnx.cursor(read_timeout=seconds)` raises `ReadTimeoutError` when the server is silent
+  that long, and the connector closes the connection itself. Its errno is 3024, the same
+  as ER_QUERY_TIMEOUT: catch the class before testing errno.
+- A CALL's result sets arrive one at a time: `cursor.nextset()` returns True while there is
+  more, the last "set" is the OK packet (`with_rows` False), then None. Between two result
+  sets `cnx.unread_result` is False although more are pending, so the pool's unread check
+  does not catch a CALL abandoned there: close the connection explicitly.
+
+Stored procedures (probed on 8.4.13 and 26.10.0 unless noted):
+- `max_execution_time` does not apply inside a stored program: `CALL` of a body running
+  `SLEEP(6)` took 6 s under a 2 s limit (26.10). While a `SQL SECURITY DEFINER` body runs the
+  processlist shows the definer as the thread's user, and `KILL QUERY` from the invoking
+  account fails with 1095. Closing the client socket does not stop the statement either.
+- In a READ ONLY session a body that writes fails with 1792, but a body can run
+  `SET TRANSACTION READ WRITE` or `SET SESSION TRANSACTION READ WRITE` and then write.
+  Inside an explicit `START TRANSACTION READ ONLY` both fail (1568, 1792); the session
+  variant still leaves `@@session.transaction_read_only` at 0 for that connection.
+  `START TRANSACTION READ WRITE` in a body commits the outer transaction and writes (26.10).
+- `CREATE TEMPORARY TABLE` fails with 1792 in a read-only transaction, in a body and
+  directly (26.10). `GET_LOCK` works.
+- `information_schema.ROUTINES` only lists routines the account has a privilege on.
+- OUT/INOUT values read back through user variables keep DECIMAL as `Decimal`; DATETIME and
+  JSON arrive as strings.
 
 ## Dev environment
 - Docker is forbidden on this machine; there is no docker-compose.yml.
@@ -146,7 +169,8 @@ mysql-connector-python (26.x):
   `tests/integration/setup.sh`, which takes `SAKILA_MCP_TEST_CLIENT_HOST` and
   `SAKILA_MCP_TEST_PASSWORD` from the environment; never edit `setup.sql` in place. The DSN
   comes from `SAKILA_MCP_TEST_DSN` or the gitignored `.env.test`. Never print the DSN or
-  password.
+  password. The stored-procedure fixtures are in `setup_procedures.sql` (re-runnable;
+  `setup.sh` pipes it after `setup.sql`, or alone with `SAKILA_MCP_TEST_PROCEDURES_ONLY=1`).
 - That server: `require_secure_transport=OFF` (TLS still negotiated), `lower_case_table_names=0`,
   `explain_json_format_version=1` by default and session-settable to 2, so both EXPLAIN
   JSON shapes are testable. No VECTOR type (the `embeddings` fixture is 9.0+ only, so its
