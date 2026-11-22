@@ -287,7 +287,8 @@ def test_stdio_server_starts_lists_tools_and_survives_a_failed_call() -> None:
         assert proc.stdout is not None
         proc.stdin.write("".join(json.dumps(m) + "\n" for m in requests))
         proc.stdin.flush()
-        while 4 not in responses:
+        # The two tool calls run concurrently, so their responses can arrive in either order.
+        while not {3, 4} <= set(responses):
             line = proc.stdout.readline()
             if not line:
                 break
