@@ -94,3 +94,52 @@ def test_bounds(monkeypatch: pytest.MonkeyPatch, key: str, value: str) -> None:
     monkeypatch.setenv(f"SAKILA_MCP_{key.upper()}", value)
     with pytest.raises(ValidationError):
         load_config()
+
+
+def test_no_capability_is_allowed_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SAKILA_MCP_USER", "mcp")
+    config = load_config()
+    assert config.allow == []
+    assert config.procedure_timeout_ms == 60_000
+    assert config.max_procedure_calls == 3
+
+
+def test_allow_env_comma_separated(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SAKILA_MCP_USER", "mcp")
+    monkeypatch.setenv("SAKILA_MCP_ALLOW", " procedures ,")
+    assert load_config().allow == ["procedures"]
+
+
+def test_allow_from_toml(tmp_path: Path) -> None:
+    path = tmp_path / "mcp.toml"
+    path.write_text('user = "reader"\nallow = ["procedures"]\n', encoding="utf-8")
+    assert load_config(path).allow == ["procedures"]
+
+
+@pytest.mark.parametrize(
+    ("value", "message"),
+    [
+        ("procedure", "unknown capability 'procedure'"),
+        ("procedures,dml", "'dml' is not implemented yet"),
+        ("PROCEDURES", "unknown capability"),
+    ],
+)
+def test_allow_rejects_unknown_and_reserved(
+    monkeypatch: pytest.MonkeyPatch, value: str, message: str
+) -> None:
+    monkeypatch.setenv("SAKILA_MCP_USER", "mcp")
+    monkeypatch.setenv("SAKILA_MCP_ALLOW", value)
+    with pytest.raises(ValidationError, match=message):
+        load_config()
+
+
+def test_procedure_calls_must_leave_a_pooled_connection(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SAKILA_MCP_USER", "mcp")
+    monkeypatch.setenv("SAKILA_MCP_POOL_SIZE", "3")
+    # Not a problem while procedures are off: a small pool must keep working as before.
+    assert load_config().pool_size == 3
+    monkeypatch.setenv("SAKILA_MCP_ALLOW", "procedures")
+    with pytest.raises(ValidationError, match="must be smaller than pool_size"):
+        load_config()
+    monkeypatch.setenv("SAKILA_MCP_MAX_PROCEDURE_CALLS", "2")
+    assert load_config().max_procedure_calls == 2
