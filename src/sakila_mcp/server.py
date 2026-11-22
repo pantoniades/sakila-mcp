@@ -13,11 +13,12 @@ from mcp.server.mcpserver.exceptions import ResourceError, ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
-from sakila_mcp import __version__, catalog, query
+from sakila_mcp import __version__, catalog, procedures, query
 from sakila_mcp.catalog import text as _text
-from sakila_mcp.config import Config
+from sakila_mcp.config import PROCEDURES, Config
 from sakila_mcp.models.catalog import DatabaseList, TableDescription, TableList
 from sakila_mcp.models.common import Refusal
+from sakila_mcp.models.procedures import ProcedureList
 from sakila_mcp.models.query import ExplainResult, QueryResult
 from sakila_mcp.models.server import ServerInfo
 from sakila_mcp.pool import Database, DatabaseError
@@ -141,6 +142,7 @@ def _as_bool(value: str | None) -> bool | None:
 def build_server(config: Config, database: Database) -> MCPServer:  # noqa: PLR0915
     """Build the MCP server for one MySQL target. ``database`` connects on first use."""
     allowlist = config.database_allowlist
+    procedures_allowed = PROCEDURES in config.allow
     database_pool = database  # tools take a ``database`` argument that shadows the name
     server = MCPServer(
         SERVER_NAME,
@@ -296,6 +298,29 @@ def build_server(config: Config, database: Database) -> MCPServer:  # noqa: PLR0
             if database is not None:
                 cnx.cmd_init_db(database)
             return query.run_explain(cnx, sql, format)
+
+    @server.tool(
+        annotations=READ_ONLY,
+        description="Returns the stored procedures in one database: parameters (IN, OUT, "
+        "INOUT and types), declared data access, and whether call_procedure may call each "
+        "one, with the reason if not. Use it before call_procedure.",
+    )
+    def list_procedures(database: DatabaseName) -> ProcedureList | Refusal:
+        refusal = check_access([], [database], None, allowlist)
+        if refusal is not None:
+            return refusal
+        with _mysql_errors(), database_pool.connection() as cnx:
+            cursor = cnx.cursor()
+            exists = catalog.database_exists(cursor, database)
+            found = (
+                procedures.load(cursor, "list_procedures", database, procedures_allowed)
+                if exists
+                else []
+            )
+            cursor.close()
+        if not exists:
+            raise _database_not_found(database)
+        return ProcedureList(database=database, procedures=found)
 
     @server.resource(
         CAPABILITIES_URI,

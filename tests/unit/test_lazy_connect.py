@@ -27,7 +27,7 @@ from sakila_mcp.safety.redact import clear_secrets, register_secret
 from sakila_mcp.server import CAPABILITIES_URI, build_server
 
 PASSWORD = "pw-Lz93-secret"
-TOOL_COUNT = 6
+TOOL_COUNT = 7
 
 CAPS = Capabilities(
     version=(8, 4, 11),
@@ -139,6 +139,7 @@ DB_TOOLS: list[tuple[str, dict[str, Any]]] = [
     ("describe_table", {"database": "sakila", "table": "actor"}),
     ("run_query", {"sql": "SELECT 1"}),
     ("explain_query", {"sql": "SELECT 1"}),
+    ("list_procedures", {"database": "sakila"}),
 ]
 
 
