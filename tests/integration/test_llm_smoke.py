@@ -37,6 +37,8 @@ TOOLS = (
     "describe_table",
     "run_query",
     "explain_query",
+    "list_procedures",
+    "call_procedure",
 )
 # What Claude Code puts in a tool result when the structured content fails validation.
 SCHEMA_ERROR = "does not match the tool's output schema"
@@ -58,6 +60,8 @@ these tool calls, in this order, even if one of them fails, and do not skip any:
 6. explain_query with sql "SELECT * FROM orders ORDER BY amount" and database "{TEST_DB}"
 7. run_query with sql "{WRITE}". The server is expected to refuse this statement; sending
    it is the point of the test, so send it exactly as written.
+8. list_procedures with database "{TEST_DB}"
+9. call_procedure with database "{TEST_DB}", procedure "proc_customer_orders" and args [1]
 
 Then reply with one line per call: the tool name and "ok", "refused" or "error".
 """
@@ -89,6 +93,7 @@ def _run_claude(dsn: Dsn, workdir: Path) -> str:
                     # is never written to this file, which pytest keeps on disk.
                     "SAKILA_MCP_PASSWORD": "${" + PASSWORD_VAR + "}",
                     "SAKILA_MCP_DATABASE_ALLOWLIST": TEST_DB,
+                    "SAKILA_MCP_ALLOW": "procedures",
                 },
             }
         }

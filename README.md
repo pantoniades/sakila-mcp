@@ -2,8 +2,9 @@
 
 <!-- mcp-name: io.github.pantoniades/sakila-mcp -->
 
-sakila-mcp is an MCP server that lets an LLM agent inspect and query any MySQL database,
-read-only, with a fail-closed SQL classifier between the agent and the server.
+sakila-mcp is an MCP server that lets an LLM agent inspect and query any MySQL database.
+It is built security first: read-only by default, with a fail-closed SQL classifier between
+the agent and the server, and anything beyond that is switched on by you, never by the agent.
 
 > sakila-mcp is a general-purpose MySQL MCP server for any MySQL database. It is named
 > after Sakila, the MySQL dolphin mascot, and is not specific to the Sakila sample database.
@@ -53,7 +54,8 @@ slow?". Any MCP client that speaks stdio works; see [Use it](#use-it).
 
 ## What it does
 
-Six tools, all read-only:
+Eight tools. Seven work out of the box; `call_procedure` is off until you
+[allow it](#stored-procedures).
 
 | Tool | Returns |
 |---|---|
@@ -63,6 +65,8 @@ Six tools, all read-only:
 | `describe_table` | Columns, indexes (key parts in order, uniqueness, cardinality), foreign keys, engine, row format, collation. |
 | `run_query` | Columns and rows for one statement, capped at `max_rows`. Parameters via `?` placeholders. |
 | `explain_query` | `EXPLAIN FORMAT=JSON` plus a summary (full table scans, filesort, temporary tables, largest row estimate), or `FORMAT=TREE` text. Doesn't run the query. |
+| `list_procedures` | Stored procedures in one database: parameters, declared data access, and whether `call_procedure` may call each one. |
+| `call_procedure` | Result sets (each capped at `max_rows`) and OUT/INOUT values of one stored procedure, run in a read-only transaction. Off by default. |
 
 Plus one resource, `mysql://capabilities`: version, release line, EXPLAIN JSON format
 version, and whether `sys` is visible.
@@ -77,6 +81,16 @@ parse. Mistakes MySQL reports (unknown table or column, wrong parameter count) a
 infrastructure failures are tool errors.
 
 ## Safety model
+
+Who is trusted: you (this server's configuration) and your MySQL server, including its
+grants and its stored code. Who is not: the client. Every tool call is treated as
+untrusted, whether a model wrote it or text the model read in your data steered it. The
+server's job is to keep an untrusted client inside what you allowed. It does not defend
+against someone who can already create procedures or change grants on your server.
+
+Read-only is the default. Capabilities beyond classified read statements are opted into
+with `allow`; today there is one, `procedures`. Write capabilities are planned and will
+work the same way: off unless you turn them on, and in separate tools.
 
 Every session, on every pool checkout:
 - `SET SESSION TRANSACTION READ ONLY`
@@ -115,6 +129,47 @@ GRANT PROCESS, REPLICATION CLIENT ON *.* TO 'sakila_mcp'@'%';
 ```
 
 The password never appears in tool results, logs or error text. There's a test for that.
+
+### Stored procedures
+
+Off by default: with `allow` empty the server never sends a `CALL`, and `run_query`
+refuses one. To let the agent call procedures:
+
+```toml
+allow = ["procedures"]
+```
+
+```sql
+GRANT EXECUTE ON app_db.* TO 'sakila_mcp'@'%';   -- or ON PROCEDURE app_db.report
+```
+
+The agent never writes the `CALL`. It names a database and a procedure and passes values;
+the names are looked up in `information_schema` and the values are bound.
+
+What this server enforces:
+- Only procedures in allowed, non-system databases that the account may execute.
+- A procedure declared `MODIFIES SQL DATA` is refused without being called.
+- The call runs inside `START TRANSACTION READ ONLY`. A body that writes, creates a
+  temporary table or runs `SET TRANSACTION READ WRITE` is stopped by MySQL, and the agent
+  gets a refusal.
+- Each result set stops at `max_rows`, and at most 20 result sets are returned.
+- A deadline (`procedure_timeout_ms`) and a cap on calls in flight (`max_procedure_calls`).
+
+What MySQL enforces: the `EXECUTE` grant, and for `SQL SECURITY DEFINER` procedures (the
+default) the definer's privileges, not this account's.
+
+What is not defended, because stored code is trusted:
+- What the body reads. A definer-rights procedure can read any schema its definer can.
+  The database allowlist only covers the schema the procedure lives in.
+- A body that deliberately starts its own read-write transaction
+  (`START TRANSACTION READ WRITE`) can write.
+- Running time. `max_execution_time` does not apply inside a stored procedure, and this
+  account cannot kill a definer-rights procedure. Past the deadline the agent gets an
+  error and the procedure keeps running on the server until it finishes. Such a call keeps
+  its slot under `max_procedure_calls` until then, so retries cannot pile up.
+
+So: only procedures that purely read are usable, including ones that never declared it.
+Procedures that build temporary tables are not, for now.
 
 ## Requirements
 
@@ -160,7 +215,10 @@ database_allowlist = ["app_db"]   # empty = every non-system database
 | `max_cell_bytes` | `SAKILA_MCP_MAX_CELL_BYTES` | `4096` | longer cells are truncated |
 | `statement_timeout_ms` | `SAKILA_MCP_STATEMENT_TIMEOUT_MS` | `10000` | session `max_execution_time` |
 | `pool_size` | `SAKILA_MCP_POOL_SIZE` | `4` | |
-| `read_only` | `SAKILA_MCP_READ_ONLY` | `true` | `false` refuses to start; there is no write mode |
+| `read_only` | `SAKILA_MCP_READ_ONLY` | `true` | `false` refuses to start; there is no write mode yet |
+| `allow` | `SAKILA_MCP_ALLOW` | empty | capabilities you opt into; `procedures` is the only one. Comma-separated in the env var |
+| `procedure_timeout_ms` | `SAKILA_MCP_PROCEDURE_TIMEOUT_MS` | `60000` | how long `call_procedure` waits; the procedure itself is not stopped |
+| `max_procedure_calls` | `SAKILA_MCP_MAX_PROCEDURE_CALLS` | `3` | procedure calls in flight; must be below `pool_size` |
 
 The server connects to MySQL on the first tool call, not at startup. It starts and lists
 its tools even when MySQL is down; a wrong host or password shows up as a tool error on

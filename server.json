@@ -50,6 +50,12 @@
           "description": "Comma-separated databases the agent may query. Empty means every non-system database.",
           "isRequired": false,
           "format": "string"
+        },
+        {
+          "name": "SAKILA_MCP_ALLOW",
+          "description": "Comma-separated capabilities beyond read-only queries. 'procedures' lets the agent call stored procedures that read. Empty by default.",
+          "isRequired": false,
+          "format": "string"
         }
       ]
     }

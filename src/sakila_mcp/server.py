@@ -164,8 +164,9 @@ def build_server(config: Config, database: Database) -> MCPServer:  # noqa: PLR0
         SERVER_NAME,
         title=SERVER_TITLE,
         version=__version__,
-        instructions="Read-only access to one MySQL server: schema inspection and bounded "
-        "queries. Read mysql://capabilities for the server version and feature support.",
+        instructions="Read-only access to one MySQL server: schema inspection, bounded "
+        "queries and, if the operator enabled it, calling stored procedures that read. "
+        "Read mysql://capabilities for the server version and feature support.",
     )
 
     @server.tool(

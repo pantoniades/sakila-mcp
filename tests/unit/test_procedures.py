@@ -3,6 +3,17 @@ from typing import Any
 import pytest
 
 from sakila_mcp import procedures
+from sakila_mcp.models.common import Refusal
+from sakila_mcp.safety.classifier import classify
+
+
+def test_run_query_points_a_call_statement_at_call_procedure() -> None:
+    # The classifier keeps refusing CALL: procedures only run through call_procedure,
+    # where the client supplies names and values, never SQL.
+    refusal = classify("CALL app.report(1)")
+    assert isinstance(refusal, Refusal)
+    assert refusal.code == "statement_not_allowed"
+    assert "call_procedure" in refusal.suggestion
 
 
 class CatalogCursor:

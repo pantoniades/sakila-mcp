@@ -155,6 +155,14 @@ def _classify(sql: str) -> Classification | Refusal:
             return _refuse("empty", "The statement is empty.", "Provide a SQL statement.")
 
     first = tokens[0].text.upper()
+    if first == "CALL":
+        # Same code as any other refused statement; only the way forward differs.
+        return _refuse(
+            "statement_not_allowed",
+            "CALL statements are not allowed in run_query.",
+            "Use the call_procedure tool: it takes the procedure name and its values. "
+            "list_procedures shows what can be called.",
+        )
     if first not in _ALLOWED_FIRST_WORDS:
         return _refuse(
             "statement_not_allowed",
