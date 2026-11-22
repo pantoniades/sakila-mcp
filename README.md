@@ -12,8 +12,7 @@ the agent and the server, and anything beyond that is switched on by you, never 
 > Independent open-source project. Not affiliated with, sponsored by or endorsed by
 > Oracle. MySQL is a trademark of Oracle and/or its affiliates.
 
-Status: v0.1 (0.1.1 is the first release on PyPI). What's described here works today.
-Expect the interface to change.
+Status: v0.2. What's described here works today. Expect the interface to change.
 
 ## Quickstart
 
@@ -181,7 +180,7 @@ Procedures that build temporary tables are not, for now.
 ## Install
 
 Nothing to install: `uvx sakila-mcp` downloads and runs the latest release. Pin a version
-with `uvx sakila-mcp@0.1.2`, or install it with `uv tool install sakila-mcp`.
+with `uvx sakila-mcp@0.2.0`, or install it with `uv tool install sakila-mcp`.
 
 ```sh
 uvx sakila-mcp --help
@@ -282,10 +281,11 @@ problem, not a safety one. The server enforces the same rules whatever is callin
 Then ask it things like "what's in app_db and how do orders relate to customers?" or
 "why is this query slow?".
 
-## Not in v0.1
+## Not yet
 
-Write mode, more than one server per process, HTTP transport, replication / InnoDB /
-lock diagnostics, Enterprise Edition features, `EXPLAIN ANALYZE`, stored functions.
+Write capabilities (planned, opt-in like `procedures`), procedures that write or build
+temporary tables, stored functions, more than one server per process, HTTP transport,
+replication / InnoDB / lock diagnostics, Enterprise Edition features, `EXPLAIN ANALYZE`.
 
 ## Development
 

@@ -2,17 +2,17 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.pantoniades/sakila-mcp",
   "title": "Sakila MCP",
-  "description": "Read-only MySQL MCP server with a fail-closed SQL classifier and structured results.",
+  "description": "Security-first MySQL MCP server: read-only by default, with a fail-closed SQL classifier.",
   "repository": {
     "url": "https://github.com/pantoniades/sakila-mcp",
     "source": "github"
   },
-  "version": "0.1.2",
+  "version": "0.2.0",
   "packages": [
     {
       "registryType": "pypi",
       "identifier": "sakila-mcp",
-      "version": "0.1.2",
+      "version": "0.2.0",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"
