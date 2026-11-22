@@ -128,6 +128,8 @@ class Database:
         # connection is in use, so it cannot block queries once capabilities are known.
         self._open_lock = threading.Lock()
         self._idle: list[MySQLConnection] = []
+        # id() of checked-out connections that discard() has given up on.
+        self._discarded: set[int] = set()
         self._capabilities: Capabilities | None = None
         self._closed = False
 
@@ -238,7 +240,28 @@ class Database:
             raise
         return cnx
 
+    def discard(self, cnx: MySQLConnection) -> None:
+        """Give up on a checked-out connection whose statement may not be finished.
+
+        Closes the socket without a word to the server and keeps the connection out of
+        the pool. Needed after a read timeout: the connector reports the connection as
+        closed, but the session reset on release still talks to the server and blocks
+        until the abandoned statement ends (a 4 s procedure with a 1 s deadline held its
+        caller for 4 s). Also right when result sets are pending between two of a CALL's
+        result sets, which ``unread_result`` does not show.
+        """
+        with self._lock:
+            self._discarded.add(id(cnx))
+        with suppress(mysql.connector.Error, OSError):
+            cnx.shutdown()
+
     def _release(self, cnx: MySQLConnection) -> None:
+        with self._lock:
+            discarded = id(cnx) in self._discarded
+            self._discarded.discard(id(cnx))
+        if discarded:
+            _discard(cnx)
+            return
         # A truncated result set leaves rows unread. Draining them could take as long as
         # the query itself, and cursor.close() / cmd_reset_connection() refuse to run
         # with a pending result ("Unread result found"). Closing the socket is instant

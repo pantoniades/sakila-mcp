@@ -149,3 +149,35 @@ def test_checkout_discards_idle_connection_when_init_fails_closed(
     with pytest.raises(DatabaseError, match="cannot connect"):
         db._checkout()
     assert closed == [True]
+
+
+def _recording_connection() -> tuple[Any, list[str]]:
+    calls: list[str] = []
+    cnx = SimpleNamespace(
+        unread_result=False,
+        shutdown=lambda: calls.append("shutdown"),
+        cmd_reset_connection=lambda: calls.append("reset"),
+        close=lambda: calls.append("close"),
+    )
+    return cnx, calls
+
+
+def test_discarded_connection_is_never_reset_or_pooled() -> None:
+    # After a read timeout the server is still busy with the statement: a session reset
+    # would block until it ends. discard() must close the socket and skip the reset.
+    db = Database(Config(user="mcp", password=PASSWORD))
+    cnx, calls = _recording_connection()
+    db.discard(cnx)
+    assert calls == ["shutdown"]
+    db._release(cnx)
+    assert calls == ["shutdown", "close"]
+    assert db._idle == []
+    assert db._discarded == set()
+
+
+def test_released_connection_is_reset_and_pooled() -> None:
+    db = Database(Config(user="mcp", password=PASSWORD))
+    cnx, calls = _recording_connection()
+    db._release(cnx)
+    assert calls == ["reset"]
+    assert db._idle == [cnx]

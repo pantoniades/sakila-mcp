@@ -137,12 +137,14 @@ mysql-connector-python (26.x):
 - `cursor.description` entries carry flags at `[7]` (ENUM/SET) and the charset id at
   `[8]` (63 = binary); TEXT/BLOB and VARCHAR/VARBINARY share wire types.
 - `cnx.cursor(read_timeout=seconds)` raises `ReadTimeoutError` when the server is silent
-  that long, and the connector closes the connection itself. Its errno is 3024, the same
-  as ER_QUERY_TIMEOUT: catch the class before testing errno.
+  that long. Its errno is 3024, the same as ER_QUERY_TIMEOUT: catch the class before
+  testing errno. The message says the connection was closed, but `cmd_reset_connection()`
+  and `is_connected()` afterwards still wait for the server until the abandoned statement
+  ends. `cnx.shutdown()` closes the socket at once; use `Database.discard(cnx)`.
 - A CALL's result sets arrive one at a time: `cursor.nextset()` returns True while there is
   more, the last "set" is the OK packet (`with_rows` False), then None. Between two result
   sets `cnx.unread_result` is False although more are pending, so the pool's unread check
-  does not catch a CALL abandoned there: close the connection explicitly.
+  does not catch a CALL abandoned there: `Database.discard(cnx)` it.
 
 Stored procedures (probed on 8.4.13 and 26.10.0 unless noted):
 - `max_execution_time` does not apply inside a stored program: `CALL` of a body running

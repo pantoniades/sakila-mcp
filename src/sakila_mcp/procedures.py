@@ -10,8 +10,7 @@ import logging
 import math
 import threading
 import time
-from collections.abc import Sequence
-from contextlib import suppress
+from collections.abc import Callable, Sequence
 from typing import Any, Literal, cast
 
 import mysql.connector
@@ -215,13 +214,6 @@ def quote_identifier(name: str) -> str:
     return "`" + name.replace("`", "``") + "`"
 
 
-def _abandon(cnx: MySQLConnection) -> None:
-    # Closing is instant even with results pending, and the pool then drops the
-    # connection: its session reset fails on a closed connection.
-    with suppress(mysql.connector.Error, OSError):
-        cnx.close()
-
-
 def call(
     cnx: MySQLConnection,
     database: str,
@@ -231,9 +223,12 @@ def call(
     max_rows: int,
     max_cell_bytes: int,
     timeout_ms: int,
+    discard: Callable[[MySQLConnection], None],
 ) -> ProcedureResult | Refusal:
     """Call a catalogued procedure. ``args`` holds one value per IN/INOUT parameter.
 
+    ``discard`` is the pool's way to give up on ``cnx`` (``Database.discard``): used
+    whenever the call is left unfinished or the session can no longer be trusted.
     Raises ProcedureTimeout past the deadline; other MySQL errors propagate.
     """
     tag = _TAG.format(tool="call_procedure")
@@ -254,7 +249,7 @@ def call(
     setup.close()
 
     # max_execution_time does not apply inside a stored program, so the only bound is
-    # this socket read timeout. When it fires the connector closes the connection.
+    # this socket read timeout.
     timeout_s = math.ceil(timeout_ms / 1000)
     cursor = cnx.cursor(read_timeout=timeout_s)
     # Names come from information_schema, not from the caller. No params argument, so
@@ -266,15 +261,14 @@ def call(
         result_sets, truncated = _read_result_sets(
             cursor, max_rows, max_cell_bytes, started + timeout_s
         )
-    except ReadTimeoutError:
+    except (ReadTimeoutError, ProcedureTimeout):
+        # The procedure is still running, so the connection must not be spoken to again.
+        discard(cnx)
         raise ProcedureTimeout from None
-    except ProcedureTimeout:
-        _abandon(cnx)
-        raise
     except mysql.connector.Error as exc:
         if exc.errno in _WRITE_ERRNOS:
             # The body may have changed session settings before it was stopped.
-            _abandon(cnx)
+            discard(cnx)
             return refuse(WRITES, database, procedure.name)
         raise
     elapsed_ms = round((time.monotonic() - started) * 1000)
@@ -282,10 +276,15 @@ def call(
     out_values: dict[str, JsonValue] | None = None
     if truncated:
         # Result sets are still pending and cannot be skipped cheaply.
-        _abandon(cnx)
+        discard(cnx)
     else:
         cursor.close()
-        out_values = _read_out_values(cnx, tag, procedure, variables, max_cell_bytes)
+        out_values, read_only = _read_out_values(cnx, tag, procedure, variables, max_cell_bytes)
+        if not read_only:
+            # The pool re-applies READ ONLY at every checkout anyway; this connection has
+            # nothing more to do, so dropping it costs nothing and assumes nothing.
+            log.warning("%s left its session read-write; dropping the connection", procedure.name)
+            discard(cnx)
     return ProcedureResult(
         database=database,
         procedure=procedure.name,
@@ -334,7 +333,8 @@ def _read_out_values(
     procedure: ProcedureSummary,
     variables: Sequence[str],
     max_cell_bytes: int,
-) -> dict[str, JsonValue]:
+) -> tuple[dict[str, JsonValue], bool]:
+    """OUT/INOUT values by name, and whether the session is still read-only."""
     outputs = [
         (parameter.name, variable)
         for parameter, variable in zip(procedure.parameters, variables, strict=True)
@@ -346,12 +346,8 @@ def _read_out_values(
     row: Any = cursor.fetchone()
     description: Any = cursor.description
     cursor.close()
-    if int(row[0]) != 1:
-        # The pool re-applies READ ONLY at every checkout anyway; this connection has
-        # nothing more to do, so dropping it costs nothing and assumes nothing.
-        log.warning("%s left its session read-write; dropping the connection", procedure.name)
-        _abandon(cnx)
-    return {
+    values = {
         name: convert_cell(value, column[1], max_cell_bytes)[0]
         for (name, _), value, column in zip(outputs, row[1:], description[1:], strict=True)
     }
+    return values, int(row[0]) == 1

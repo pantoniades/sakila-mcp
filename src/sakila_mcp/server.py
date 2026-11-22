@@ -399,6 +399,7 @@ def build_server(config: Config, database: Database) -> MCPServer:  # noqa: PLR0
                     max_rows=config.max_rows,
                     max_cell_bytes=config.max_cell_bytes,
                     timeout_ms=config.procedure_timeout_ms,
+                    discard=database_pool.discard,
                 )
             except procedures.ProcedureTimeout:
                 procedure_calls.abandon(thread_id)
