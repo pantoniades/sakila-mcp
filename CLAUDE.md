@@ -148,16 +148,17 @@ mysql-connector-python (26.x):
 
 Stored procedures (probed on 8.4.13 and 26.10.0 unless noted):
 - `max_execution_time` does not apply inside a stored program: `CALL` of a body running
-  `SLEEP(6)` took 6 s under a 2 s limit (26.10). While a `SQL SECURITY DEFINER` body runs the
+  `SLEEP(6)` took 6 s under a 2 s limit. While a `SQL SECURITY DEFINER` body runs the
   processlist shows the definer as the thread's user, and `KILL QUERY` from the invoking
   account fails with 1095. Closing the client socket does not stop the statement either.
+  (This bullet: 26.10 only.)
 - In a READ ONLY session a body that writes fails with 1792, but a body can run
   `SET TRANSACTION READ WRITE` or `SET SESSION TRANSACTION READ WRITE` and then write.
   Inside an explicit `START TRANSACTION READ ONLY` both fail (1568, 1792); the session
   variant still leaves `@@session.transaction_read_only` at 0 for that connection.
-  `START TRANSACTION READ WRITE` in a body commits the outer transaction and writes (26.10).
-- `CREATE TEMPORARY TABLE` fails with 1792 in a read-only transaction, in a body and
-  directly (26.10). `GET_LOCK` works.
+  `START TRANSACTION READ WRITE` in a body commits the outer transaction and writes.
+- `CREATE TEMPORARY TABLE` in a body fails with 1792 in a read-only transaction.
+  `GET_LOCK` works (26.10).
 - `information_schema.ROUTINES` only lists routines the account has a privilege on.
 - OUT/INOUT values read back through user variables keep DECIMAL as `Decimal`; DATETIME and
   JSON arrive as strings.
