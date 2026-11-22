@@ -6,9 +6,26 @@
 # terminal so that -p can prompt, or use --login-path instead of -p.
 set -euo pipefail
 
+#
+# A server prepared before the stored-procedure fixtures existed only needs those
+# (re-runnable, no password needed):
+#   SAKILA_MCP_TEST_CLIENT_HOST=127.0.0.1 SAKILA_MCP_TEST_PROCEDURES_ONLY=1 \
+#     tests/integration/setup.sh -u root -p
+
 here=$(cd "$(dirname "$0")" && pwd)
 host=${SAKILA_MCP_TEST_CLIENT_HOST:-}
 password=${SAKILA_MCP_TEST_PASSWORD:-}
+procedures_only=${SAKILA_MCP_TEST_PROCEDURES_ONLY:-}
+
+if [[ -n $procedures_only ]]; then
+  [[ $host =~ ^[A-Za-z0-9._:%-]+$ ]] || { echo "set SAKILA_MCP_TEST_CLIENT_HOST" >&2; exit 2; }
+  {
+    printf "SET @client_host = '%s';\n" "$host"
+    cat "$here/setup_procedures.sql"
+  } | mysql --table "$@"
+  echo "Done. Procedure fixtures installed for sakila_mcp_test@$host" >&2
+  exit 0
+fi
 
 if [[ -z $host || -z $password ]]; then
   cat >&2 <<'USAGE'
@@ -38,6 +55,7 @@ fi
 {
   printf "SET @client_host = '%s', @test_password = '%s';\n" "$host" "$password"
   cat "$here/setup.sql"
+  cat "$here/setup_procedures.sql"
 } | mysql --table "$@"
 
 echo "Done. Test account: sakila_mcp_test@$host" >&2
