@@ -21,10 +21,20 @@ the standalone `fastmcp` package. If you are unsure of a v2 API, read the docs o
 - Logging to stderr only. Nothing writes to stdout except the MCP transport.
 - Do not add a dependency without asking.
 
-## Safety model (never weaken, never bypass "temporarily")
-- v0.1 is read-only, period. No write path exists in the codebase. (The long-term goal is
-  a full read/write server with DBA features; when a write mode comes it is opt-in, uses
-  separate tools, and read-only stays the default. Do not start it without being asked.)
+## Safety model (security first; never weaken, never bypass "temporarily")
+- Trust model: the operator's configuration and the MySQL server (its grants and its stored
+  code) are trusted. The client is not: every tool call is untrusted, whether a model wrote
+  it or data the model read steered it. The account's MySQL grants are the real boundary;
+  this server adds guardrails against a client's mistakes. Someone who can create stored
+  code on the server is out of scope.
+- Read-only is the default, and the only mode that exists today. Anything beyond classified
+  read statements (calling stored procedures; later DML, DDL, admin) is a capability the
+  operator opts into in the configuration. With none enabled the server never sends a CALL
+  or a write. Write capabilities use separate tools. The goal is a full read/write server
+  with DBA features; do not start a write path without being asked.
+- Claims must be checkable: the docs say what this server enforces, what MySQL enforces and
+  what is not defended. The READ ONLY session is a backstop, not enforcement, once stored
+  code runs: a procedure body can `SET TRANSACTION READ WRITE` (verified on 8.4 and 26.10).
 - Every session: `SET SESSION TRANSACTION READ ONLY`, `max_execution_time`, small
   `lock_wait_timeout`, connection attributes identifying the server.
 - Every statement from `run_query` passes the sqlglot classifier. Parse failure =
@@ -130,7 +140,7 @@ mysql-connector-python (26.x):
 ## Dev environment
 - Docker is forbidden on this machine; there is no docker-compose.yml.
 - The user installs system tooling (uv, MySQL, …) themselves; ask, don't install.
-- Integration tests run against MySQL 8.4.11 Community on a remote test server, prepared
+- Integration tests run against MySQL 8.4.13 Community on a remote test server, prepared
   with `tests/integration/setup.sql` (schemas `sakila_mcp_test`, `sakila_mcp_other`;
   account `sakila_mcp_test@<client host>`, here the dev machine's IP address). Run it with
   `tests/integration/setup.sh`, which takes `SAKILA_MCP_TEST_CLIENT_HOST` and
