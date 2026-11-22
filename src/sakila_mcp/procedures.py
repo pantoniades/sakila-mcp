@@ -8,6 +8,7 @@ code is trusted (see the safety model in CLAUDE.md).
 
 import logging
 import math
+import threading
 import time
 from collections.abc import Sequence
 from contextlib import suppress
@@ -49,6 +50,64 @@ _WRITE_ERRNOS = frozenset({1792, 1568})
 class ProcedureTimeout(Exception):
     """The call passed the client-side deadline. Its connection is already closed; the
     procedure may still be running on the server."""
+
+
+class CallLimiter:
+    """Bounds the procedure calls this server has running on MySQL.
+
+    A call that passed its deadline is abandoned, not stopped: nothing stops a stored
+    procedure from outside (no statement timeout applies inside one, and KILL from this
+    account fails while a definer-rights body runs). Without a bound, a client that
+    retries a slow procedure would stack up running threads on the server. So an
+    abandoned call keeps its slot until its server thread is gone.
+
+    Whether the account can see that thread depends on its privileges. If the thread was
+    seen running and later is not, the slot is freed at once. If it was never seen, the
+    slot is held for ``grace_s``, which at least limits how fast calls can pile up.
+    """
+
+    def __init__(self, limit: int, grace_s: float) -> None:
+        self._limit = limit
+        self._grace_s = grace_s
+        self._lock = threading.Lock()
+        self._running = 0
+        # server thread id -> [earliest release (monotonic), seen in the processlist]
+        self._abandoned: dict[int, tuple[float, bool]] = {}
+
+    def acquire(self, cursor: Any) -> bool:
+        """Take a slot if one is free. ``cursor`` is used to look for abandoned calls."""
+        with self._lock:
+            pending = bool(self._abandoned)
+        visible = _thread_ids(cursor) if pending else frozenset()
+        now = time.monotonic()
+        with self._lock:
+            for thread_id, (not_before, seen) in list(self._abandoned.items()):
+                if thread_id in visible:
+                    self._abandoned[thread_id] = (not_before, True)
+                elif seen or now >= not_before:
+                    del self._abandoned[thread_id]
+            if self._running + len(self._abandoned) >= self._limit:
+                return False
+            self._running += 1
+            return True
+
+    def release(self) -> None:
+        with self._lock:
+            self._running -= 1
+
+    def abandon(self, thread_id: int) -> None:
+        """Turn a running call's slot into an abandoned one."""
+        with self._lock:
+            self._running -= 1
+            self._abandoned[thread_id] = (time.monotonic() + self._grace_s, False)
+
+
+def _thread_ids(cursor: Any) -> frozenset[int]:
+    # SHOW PROCESSLIST works on every version and needs no grant for the account's own
+    # threads; with PROCESS it shows all of them. A thread whose client went away
+    # disappears when its statement ends.
+    cursor.execute(_TAG.format(tool="call_procedure") + "SHOW PROCESSLIST")
+    return frozenset(int(row[0]) for row in cursor.fetchall())
 
 
 def not_callable_reason(database: str, sql_data_access: str, allowed: bool) -> str | None:

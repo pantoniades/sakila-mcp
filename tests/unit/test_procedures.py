@@ -169,3 +169,69 @@ def test_read_result_sets_past_the_deadline() -> None:
     cursor = ResultSetsCursor([[(1,)]])
     with pytest.raises(procedures.ProcedureTimeout):
         procedures._read_result_sets(cursor, 10, 100, deadline=0.0)
+
+
+class ProcesslistCursor:
+    """SHOW PROCESSLIST with the given thread ids (first column)."""
+
+    def __init__(self, thread_ids: list[int]) -> None:
+        self.thread_ids = thread_ids
+        self.queries = 0
+
+    def execute(self, sql: str, params: Any = None) -> None:
+        assert sql.endswith("SHOW PROCESSLIST")
+        self.queries += 1
+
+    def fetchall(self) -> list[tuple[Any, ...]]:
+        return [
+            (i, "root", "localhost", None, "Query", 5, "executing", "x") for i in self.thread_ids
+        ]
+
+
+LONG_GRACE_S = 3600.0
+
+
+def test_limiter_bounds_running_calls() -> None:
+    limiter = procedures.CallLimiter(2, LONG_GRACE_S)
+    cursor = ProcesslistCursor([])
+    assert limiter.acquire(cursor) is True
+    assert limiter.acquire(cursor) is True
+    assert limiter.acquire(cursor) is False
+    limiter.release()
+    assert limiter.acquire(cursor) is True
+    assert cursor.queries == 0  # nothing abandoned, so the server is not asked
+
+
+def test_limiter_abandoned_call_seen_running_keeps_its_slot_until_it_is_gone() -> None:
+    # Grace of zero: only the processlist is holding the slot.
+    limiter = procedures.CallLimiter(1, grace_s=0.0)
+    cursor = ProcesslistCursor([41, 77])
+    assert limiter.acquire(cursor) is True
+    limiter.abandon(77)
+    assert limiter.acquire(cursor) is False
+    assert limiter.acquire(cursor) is False
+    cursor.thread_ids = [41]
+    assert limiter.acquire(cursor) is True
+
+
+def test_limiter_abandoned_call_seen_then_gone_frees_before_the_grace_ends() -> None:
+    limiter = procedures.CallLimiter(1, LONG_GRACE_S)
+    cursor = ProcesslistCursor([77])
+    assert limiter.acquire(cursor) is True
+    limiter.abandon(77)
+    assert limiter.acquire(cursor) is False  # seen running
+    cursor.thread_ids = []
+    assert limiter.acquire(cursor) is True
+
+
+def test_limiter_abandoned_call_never_seen_is_held_for_the_grace_period() -> None:
+    # An account that cannot see the thread: absence proves nothing, so wait.
+    cursor = ProcesslistCursor([])
+    held = procedures.CallLimiter(1, LONG_GRACE_S)
+    assert held.acquire(cursor) is True
+    held.abandon(77)
+    assert held.acquire(cursor) is False
+    expired = procedures.CallLimiter(1, grace_s=0.0)
+    assert expired.acquire(cursor) is True
+    expired.abandon(77)
+    assert expired.acquire(cursor) is True

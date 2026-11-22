@@ -156,6 +156,9 @@ def build_server(config: Config, database: Database) -> MCPServer:  # noqa: PLR0
     """Build the MCP server for one MySQL target. ``database`` connects on first use."""
     allowlist = config.database_allowlist
     procedures_allowed = PROCEDURES in config.allow
+    procedure_calls = procedures.CallLimiter(
+        config.max_procedure_calls, grace_s=config.procedure_timeout_ms / 1000
+    )
     database_pool = database  # tools take a ``database`` argument that shadows the name
     server = MCPServer(
         SERVER_NAME,
@@ -374,8 +377,20 @@ def build_server(config: Config, database: Database) -> MCPServer:  # noqa: PLR0
                     f"{database}.{target.name}({signature}) takes {len(inputs)} value(s) in "
                     f"args, one per IN and INOUT parameter in order; got {len(values)}."
                 )
+            cursor = cnx.cursor()
+            free = procedure_calls.acquire(cursor)
+            cursor.close()
+            if not free:
+                raise ToolError(
+                    f"{config.max_procedure_calls} procedure call(s) are already running on "
+                    "the MySQL server, counting earlier calls that passed the deadline and "
+                    "have not finished. Try again later."
+                )
+            # Read now: the connection is closed by the time a deadline is reported.
+            # (None only before connecting; 0 is never in the processlist.)
+            thread_id = cnx.connection_id or 0
             try:
-                return procedures.call(
+                result = procedures.call(
                     cnx,
                     database,
                     target,
@@ -385,11 +400,17 @@ def build_server(config: Config, database: Database) -> MCPServer:  # noqa: PLR0
                     timeout_ms=config.procedure_timeout_ms,
                 )
             except procedures.ProcedureTimeout:
+                procedure_calls.abandon(thread_id)
                 raise ToolError(
                     f"{database}.{target.name} did not finish within "
                     f"{config.procedure_timeout_ms} ms. It may still be running on the MySQL "
                     "server, which this server cannot stop. Do not simply call it again."
                 ) from None
+            except BaseException:
+                procedure_calls.release()
+                raise
+            procedure_calls.release()
+            return result
 
     @server.resource(
         CAPABILITIES_URI,
