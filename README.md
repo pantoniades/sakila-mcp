@@ -1,5 +1,7 @@
 # sakila-mcp
 
+[![sakila-mcp MCP server](https://glama.ai/mcp/servers/pantoniades/sakila-mcp/badges/score.svg)](https://glama.ai/mcp/servers/pantoniades/sakila-mcp)
+
 <!-- mcp-name: io.github.pantoniades/sakila-mcp -->
 
 sakila-mcp is an MCP server that lets an LLM agent inspect and query any MySQL database.
