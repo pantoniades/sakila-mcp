@@ -107,6 +107,8 @@ sqlglot (30.x, MySQL dialect):
   whitespace or a control character. `--<NBSP>` hid the rest of the line from the classifier
   but not from the server. `_check_lexing` re-scans the gaps between tokens with MySQL's
   rules and refuses (`ambiguous_comment`); never trust sqlglot's idea of a comment alone.
+- From 30.40 the parser catches `RecursionError` and raises `ParseError` with
+  `__cause__` set to it; `_parse_error` maps that to `too_complex`.
 - Function-call names may be non-ASCII or start with `$`, and `"\u017f".upper() == "S"`:
   builtin/keyword matching is ASCII-only, everything else is an unknown function.
 - The tokenizer assumes backslash escapes and `"` = string. Session init therefore

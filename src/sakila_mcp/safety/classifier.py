@@ -115,11 +115,15 @@ def classify(sql: str) -> Classification | Refusal:
     try:
         return _classify(sql)
     except RecursionError:
-        return _refuse(
-            "too_complex",
-            "The statement is nested too deeply to analyse, so it is refused.",
-            "Simplify the query: fewer nested parentheses, subqueries or chained operators.",
-        )
+        return _too_complex()
+
+
+def _too_complex() -> Refusal:
+    return _refuse(
+        "too_complex",
+        "The statement is nested too deeply to analyse, so it is refused.",
+        "Simplify the query: fewer nested parentheses, subqueries or chained operators.",
+    )
 
 
 def _classify(sql: str) -> Classification | Refusal:
@@ -193,6 +197,10 @@ def _classify(sql: str) -> Classification | Refusal:
 
 
 def _parse_error(exc: Exception) -> Refusal:
+    # sqlglot >= 30.40 catches RecursionError itself and re-raises it as a ParseError
+    # chained to the original; older versions let it propagate to classify().
+    if isinstance(exc.__cause__, RecursionError):
+        return _too_complex()
     detail = str(exc).splitlines()[0][:200] if str(exc) else type(exc).__name__
     return _refuse(
         "parse_error",
